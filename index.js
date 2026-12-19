@@ -2,7 +2,7 @@
 // Installation : npm install discord.js
 // Lancement    : node index.js
 
-const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
+const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 
 const setupServer = require('./setupServer'); // 👈 module /setup-serveur
 const moderation = require('./moderation'); // 👈 module modération / anti-spam
@@ -53,6 +53,24 @@ async function getNextVouchNumber(channel) {
     if (match) max = Math.max(max, parseInt(match[1], 10));
   }
   return max + 1;
+}
+
+// --- Invitation envoyée en DM ---
+// Choisit un salon public (règlement, salon système, ou premier salon texte)
+// où le bot a le droit de créer une invitation.
+async function findInviteChannel(guild) {
+  const me = guild.members.me ?? (await guild.members.fetchMe());
+  const canInvite = (c) =>
+    c &&
+    c.isTextBased() &&
+    !c.isThread() &&
+    c.permissionsFor(me)?.has(PermissionFlagsBits.CreateInstantInvite);
+
+  if (canInvite(guild.rulesChannel)) return guild.rulesChannel;
+  if (canInvite(guild.systemChannel)) return guild.systemChannel;
+
+  const channels = await guild.channels.fetch();
+  return channels.find((c) => canInvite(c)) || null;
 }
 
 // Commandes slash
@@ -114,6 +132,42 @@ client.on('messageCreate', async (message) => {
 
   const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
   const command = args.shift().toLowerCase();
+
+  // ---------- !inviter @personne (admin seulement, marche dans tous les salons) ----------
+  if (command === 'inviter') {
+    if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) {
+      return message.reply("❌ Tu n'as pas la permission d'utiliser cette commande.");
+    }
+
+    const userId = args[0]?.replace(/[<@!>]/g, '');
+    if (!userId || !/^\d{17,20}$/.test(userId)) {
+      return message.reply('❌ Utilisation : `!inviter @personne` ou `!inviter <ID>`');
+    }
+
+    try {
+      const user = await client.users.fetch(userId);
+      const inviteChannel = await findInviteChannel(message.guild);
+      if (!inviteChannel) {
+        return message.reply("❌ Je n'ai la permission de créer une invitation dans aucun salon.");
+      }
+
+      // Lien valable 24h, 1 seule utilisation
+      const invite = await inviteChannel.createInvite({
+        maxAge: 86400,
+        maxUses: 1,
+        unique: true,
+        reason: `Invitation envoyée à ${user.tag} par ${message.author.tag}`,
+      });
+
+      await user.send(`Voici ton invitation pour rejoindre **${message.guild.name}** : ${invite.url}`);
+      return message.reply(`✅ Invitation envoyée en message privé à **${user.username}**.`);
+    } catch (err) {
+      console.error('!inviter', err);
+      return message.reply(
+        "❌ Impossible d'envoyer l'invitation (la personne a ses DM fermés, l'ID est invalide ou il me manque la permission **Créer une invitation**)."
+      );
+    }
+  }
 
   if (TICKET_ONLY && !message.channel.name?.startsWith(TICKET_PREFIX)) return;
 
