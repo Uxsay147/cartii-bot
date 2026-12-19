@@ -17,6 +17,7 @@ const {
 const setupServer = require('./setupServer'); // 👈 module /setup-serveur
 const moderation = require('./moderation'); // 👈 module modération / anti-spam
 const tickets = require('./tickets'); // 👈 module système de tickets
+const ALLOWED_USER_IDS = require('./allowedUsers'); // 👈 liste unique des IDs qui ont accès à TOUTES les commandes
 
 const TOKEN = process.env.TOKEN; // Token mis dans les variables d'environnement de Render
 const PREFIX = '!';
@@ -104,7 +105,7 @@ const slashCommands = [
   setupServer.data.setDMPermission(false), // 👈 commande /setup-serveur
   ...moderation.commands, // 👈 /warn /mute /kick /ban /clear /lock etc.
   ...tickets.commands, // 👈 /ticket-panel /ticket-add /ticket-remove /ticket-close
-  // 👇 /message <salon> : ouvre une fenêtre pour écrire un long message que le bot envoie (admin seulement)
+  // 👇 /message <salon> : ouvre une fenêtre pour écrire un long message que le bot envoie
   new SlashCommandBuilder()
     .setName('message')
     .setDescription('Faire envoyer un message par le bot dans un salon')
@@ -116,9 +117,12 @@ const slashCommands = [
     .addAttachmentOption((o) => o.setName('fichier3').setDescription('3e fichier (optionnel)'))
     .addAttachmentOption((o) => o.setName('fichier4').setDescription('4e fichier (optionnel)'))
     .addAttachmentOption((o) => o.setName('fichier5').setDescription('5e fichier (optionnel)'))
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setDMPermission(false),
-].map((c) => c.toJSON());
+]
+  // 👇 Retire la restriction "admin seulement" de Discord sur TOUTES les commandes :
+  // sinon Discord les cache aux non-admins, même si leur ID est dans la liste.
+  // La sécurité est assurée par la liste d'IDs (allowedUsers.js).
+  .map((c) => ({ ...c.toJSON(), default_member_permissions: null }));
 
 // Fichiers joints à /message en attente du texte de la fenêtre (modal).
 // Clé = id de l'interaction, supprimée après envoi ou au bout de 15 minutes.
@@ -145,9 +149,18 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.guild) return;
 
   try {
+    // 👇 VÉRIFICATION UNIQUE : seules les personnes de allowedUsers.js peuvent utiliser les commandes /.
+    // (Les boutons, par ex. ceux des tickets, restent utilisables par tout le monde.)
+    if (interaction.isChatInputCommand() && !ALLOWED_USER_IDS.includes(interaction.user.id)) {
+      return interaction.reply({
+        content: "❌ Tu n'as pas accès aux commandes du bot.",
+        ephemeral: true,
+      });
+    }
+
     // 👇 /message : réception du texte écrit dans la fenêtre (modal), envoi découpé en morceaux
     if (interaction.isModalSubmit() && interaction.customId.startsWith('msg:')) {
-      if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      if (!ALLOWED_USER_IDS.includes(interaction.user.id)) {
         return interaction.reply({
           content: "❌ Tu n'as pas la permission d'utiliser cette commande.",
           ephemeral: true,
@@ -219,20 +232,13 @@ client.on('interactionCreate', async (interaction) => {
     // 👇 commandes de modération (/warn, /mute, /kick, /ban, /clear, /lock...)
     if (await moderation.handleInteraction(interaction)) return;
 
-    // 👇 /setup-serveur (les vérifications de permission sont dans setupServer.js)
+    // 👇 /setup-serveur
     if (interaction.commandName === 'setup-serveur') {
       return setupServer.execute(interaction);
     }
 
-    // 👇 /message <salon> : vérifie le salon puis ouvre la fenêtre d'écriture (admin seulement)
+    // 👇 /message <salon> : vérifie le salon puis ouvre la fenêtre d'écriture
     if (interaction.commandName === 'message') {
-      if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-        return interaction.reply({
-          content: "❌ Tu n'as pas la permission d'utiliser cette commande.",
-          ephemeral: true,
-        });
-      }
-
       const channelId = interaction.options.getString('salon').replace(/[<#>\s]/g, '');
 
       const target = await interaction.guild.channels.fetch(channelId).catch(() => null);
@@ -292,9 +298,9 @@ client.on('messageCreate', async (message) => {
   const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
   const command = args.shift().toLowerCase();
 
-  // ---------- !inviter @personne1 @personne2 ... (admin seulement, tous les salons) ----------
+  // ---------- !inviter @personne1 @personne2 ... (personnes autorisées, tous les salons) ----------
   if (command === 'inviter') {
-    if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) {
+    if (!ALLOWED_USER_IDS.includes(message.author.id)) {
       return message.reply("❌ Tu n'as pas la permission d'utiliser cette commande.");
     }
 
