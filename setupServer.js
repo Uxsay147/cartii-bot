@@ -8,15 +8,8 @@ const {
   MessageFlags,
 } = require('discord.js');
 
-// IDs autorisés à lancer la commande
-// Pour donner l'accès à quelqu'un : ajoute son ID ici, entre guillemets.
-const ALLOWED_USER_IDS = [
-  '993376344345956442',
-  '690168116042268728',
-  '698345714362875974',
-  '757391603475152967',
-  // 'ID_DE_LA_PERSONNE', // <- décommente et remplace par l'ID
-];
+// IDs autorisés : liste unique dans allowedUsers.js
+const ALLOWED_USER_IDS = require('./allowedUsers');
 
 // ───────── RÔLES ─────────
 const ROLES = [
