@@ -111,9 +111,18 @@ const slashCommands = [
     .addStringOption((o) =>
       o.setName('salon').setDescription('ID du salon (ou mention #salon)').setRequired(true)
     )
+    .addAttachmentOption((o) => o.setName('fichier1').setDescription('Fichier à envoyer (optionnel)'))
+    .addAttachmentOption((o) => o.setName('fichier2').setDescription('2e fichier (optionnel)'))
+    .addAttachmentOption((o) => o.setName('fichier3').setDescription('3e fichier (optionnel)'))
+    .addAttachmentOption((o) => o.setName('fichier4').setDescription('4e fichier (optionnel)'))
+    .addAttachmentOption((o) => o.setName('fichier5').setDescription('5e fichier (optionnel)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setDMPermission(false),
 ].map((c) => c.toJSON());
+
+// Fichiers joints à /message en attente du texte de la fenêtre (modal).
+// Clé = id de l'interaction, supprimée après envoi ou au bout de 15 minutes.
+const pendingMessageFiles = new Map();
 
 async function registerCommands(guild) {
   await guild.commands.set(slashCommands).catch((err) => {
@@ -145,8 +154,24 @@ client.on('interactionCreate', async (interaction) => {
         });
       }
 
-      const channelId = interaction.customId.slice(4);
-      const text = interaction.fields.getTextInputValue('texte');
+      const [, channelId, key] = interaction.customId.split(':');
+      const text = interaction.fields.getTextInputValue('texte').trim();
+
+      const files = pendingMessageFiles.get(key);
+      if (!files) {
+        return interaction.reply({
+          content: '❌ Cette fenêtre a expiré, relance /message.',
+          ephemeral: true,
+        });
+      }
+      pendingMessageFiles.delete(key);
+
+      if (!text && files.length === 0) {
+        return interaction.reply({
+          content: '❌ Il faut au moins un texte ou un fichier.',
+          ephemeral: true,
+        });
+      }
 
       const target = await interaction.guild.channels.fetch(channelId).catch(() => null);
       if (!target || !target.isTextBased()) {
@@ -155,16 +180,34 @@ client.on('interactionCreate', async (interaction) => {
 
       await interaction.deferReply({ ephemeral: true });
       try {
-        const parts = splitMessage(text);
-        for (const part of parts) {
-          await target.send({ content: part });
+        const parts = text ? splitMessage(text) : [];
+        const fileList = files.map((f) => ({ attachment: f.url, name: f.name }));
+
+        if (parts.length === 0) {
+          // Fichiers seulement
+          await target.send({ files: fileList });
+        } else {
+          // Le texte d'abord, les fichiers avec le dernier morceau
+          for (let i = 0; i < parts.length; i++) {
+            const isLast = i === parts.length - 1;
+            await target.send({
+              content: parts[i],
+              ...(isLast && fileList.length ? { files: fileList } : {}),
+            });
+          }
         }
+
+        const nbMsg = Math.max(parts.length, 1);
         return interaction.editReply(
-          `✅ Message envoyé dans ${target}` + (parts.length > 1 ? ` (en ${parts.length} messages).` : '.')
+          `✅ Envoyé dans ${target}` +
+            (nbMsg > 1 ? ` (${nbMsg} messages)` : '') +
+            (files.length ? ` avec ${files.length} fichier${files.length > 1 ? 's' : ''}.` : '.')
         );
       } catch (err) {
         console.error('/message', err);
-        return interaction.editReply("❌ Je n'ai pas la permission d'écrire dans ce salon.");
+        return interaction.editReply(
+          "❌ Envoi impossible : il me manque une permission (écrire / joindre des fichiers) ou un fichier est trop lourd pour ce serveur."
+        );
       }
     }
 
@@ -200,16 +243,29 @@ client.on('interactionCreate', async (interaction) => {
         });
       }
 
+      // Fichiers joints à la commande (on les garde le temps que le texte soit écrit)
+      const files = [];
+      for (let i = 1; i <= 5; i++) {
+        const att = interaction.options.getAttachment(`fichier${i}`);
+        if (att) files.push({ url: att.url, name: att.name });
+      }
+      pendingMessageFiles.set(interaction.id, files);
+      setTimeout(() => pendingMessageFiles.delete(interaction.id), 15 * 60 * 1000);
+
       const modal = new ModalBuilder()
-        .setCustomId(`msg:${target.id}`)
+        .setCustomId(`msg:${target.id}:${interaction.id}`)
         .setTitle(`Message pour #${target.name}`.slice(0, 45))
         .addComponents(
           new ActionRowBuilder().addComponents(
             new TextInputBuilder()
               .setCustomId('texte')
-              .setLabel('Ton message (4000 caractères max)')
+              .setLabel(
+                files.length
+                  ? `Texte (optionnel, ${files.length} fichier(s) joint(s))`
+                  : 'Ton message (4000 caractères max)'
+              )
               .setStyle(TextInputStyle.Paragraph)
-              .setRequired(true)
+              .setRequired(files.length === 0)
               .setMaxLength(4000)
           )
         );
