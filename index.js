@@ -327,11 +327,13 @@ client.on('messageCreate', async (message) => {
           failed.push(`${user.username} (c'est un bot)`);
           continue;
         }
-        // Un lien unique par personne : 24h, 1 utilisation
+        // Lien permanent : n'expire jamais, utilisations illimitées.
+        // unique: false => Discord réutilise le même lien au lieu d'en créer un nouveau à chaque envoi
+        // (évite d'atteindre la limite de 1000 invitations du serveur).
         const invite = await inviteChannel.createInvite({
-          maxAge: 86400,
-          maxUses: 1,
-          unique: true,
+          maxAge: 0,
+          maxUses: 0,
+          unique: false,
           reason: `Invitation pour ${user.tag} par ${message.author.tag}`,
         });
         // Message normal (pas d'embed) pour que Discord affiche la carte du serveur sous le lien
