@@ -1,220 +1,55 @@
-// index.js - Bot Discord (discord.js v14)
-// Installation : npm install discord.js
-// Lancement    : node index.js
-
-const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
-
-const setupServer = require('./setupServer'); // 👈 module /setup-serveur
-const moderation = require('./moderation'); // 👈 module modération / anti-spam
-const tickets = require('./tickets'); // 👈 module système de tickets
-
-const TOKEN = process.env.TOKEN; // Token mis dans les variables d'environnement de Render
-const PREFIX = '!';
-
-// Le bot ne répond aux commandes (!vouch) que dans les salons dont le nom commence par ça
-// (ex: ticket-0001, ticket-pseudo). Mets TICKET_ONLY = false pour répondre partout.
-const TICKET_ONLY = true;
-const TICKET_PREFIX = 'ticket';
-
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent, // À activer aussi dans le Developer Portal
-    GatewayIntentBits.GuildMembers, // 👈 À activer aussi dans le Developer Portal (Server Members Intent)
-  ],
-});
-
-moderation.init(client); // 👈 active l'anti-spam, l'anti-raid, les logs, etc.
-
-// --- Vouch ---
-// Salon trouvé par son nom : 【✅】𝙫𝙤𝙪𝙘𝙝
-// Les caractères stylisés sont convertis en lettres normales pour la comparaison.
-// (Le salon "✅・vouch" créé par /setup-serveur est aussi retrouvé grâce au mot "vouch".)
-const VOUCH_CHANNEL_NAME = '【✅】𝙫𝙤𝙪𝙘𝙝';
-
-const normalize = (str) => str.normalize('NFKC').toLowerCase();
-
-async function findVouchChannel(guild) {
-  const channels = await guild.channels.fetch();
-  return (
-    channels.find((c) => c && c.isTextBased() && c.name === VOUCH_CHANNEL_NAME) ||
-    channels.find((c) => c && c.isTextBased() && normalize(c.name).includes('vouch'))
-  );
-}
-
-// Calcule le prochain numéro d'avis en lisant les derniers avis du salon
-// (pas de fichier, donc ça survit aux redémarrages de Render)
-async function getNextVouchNumber(channel) {
-  const msgs = await channel.messages.fetch({ limit: 50 });
-  let max = 0;
-  for (const m of msgs.values()) {
-    const match = m.embeds[0]?.title?.match(/^Avis nº(\d+)/);
-    if (match) max = Math.max(max, parseInt(match[1], 10));
-  }
-  return max + 1;
-}
-
-// --- Invitation envoyée en DM ---
-// Choisit un salon public (règlement, salon système, ou premier salon texte)
-// où le bot a le droit de créer une invitation.
-async function findInviteChannel(guild) {
-  const me = guild.members.me ?? (await guild.members.fetchMe());
-  const canInvite = (c) =>
-    c &&
-    c.isTextBased() &&
-    !c.isThread() &&
-    c.permissionsFor(me)?.has(PermissionFlagsBits.CreateInstantInvite);
-
-  if (canInvite(guild.rulesChannel)) return guild.rulesChannel;
-  if (canInvite(guild.systemChannel)) return guild.systemChannel;
-
-  const channels = await guild.channels.fetch();
-  return channels.find((c) => canInvite(c)) || null;
-}
-
-// Commandes slash
-const slashCommands = [
-  setupServer.data.setDMPermission(false), // 👈 commande /setup-serveur
-  ...moderation.commands, // 👈 /warn /mute /kick /ban /clear /lock etc.
-  ...tickets.commands, // 👈 /ticket-panel /ticket-add /ticket-remove /ticket-close
-].map((c) => c.toJSON());
-
-async function registerCommands(guild) {
-  await guild.commands.set(slashCommands).catch((err) => {
-    console.error(`Impossible d'enregistrer les commandes sur ${guild.name}`, err);
-  });
-}
-
-client.once('clientReady', async () => {
-  console.log(`Logged in as ${client.user.tag}`);
-  // Enregistrement par serveur : les commandes apparaissent tout de suite
-  for (const guild of client.guilds.cache.values()) {
-    await registerCommands(guild);
-  }
-});
-
-client.on('guildCreate', (guild) => registerCommands(guild));
-
-// ---------- Interactions : tickets (boutons + commandes), modération et /setup-serveur ----------
-client.on('interactionCreate', async (interaction) => {
-  if (!interaction.guild) return;
-
-  try {
-    // 👇 boutons et commandes des tickets
-    if (await tickets.handleInteraction(interaction)) return;
-
-    if (!interaction.isChatInputCommand()) return;
-
-    // 👇 commandes de modération (/warn, /mute, /kick, /ban, /clear, /lock...)
-    if (await moderation.handleInteraction(interaction)) return;
-
-    // 👇 /setup-serveur (les vérifications de permission sont dans setupServer.js)
-    if (interaction.commandName === 'setup-serveur') {
-      return setupServer.execute(interaction);
-    }
-  } catch (err) {
-    console.error('interactionCreate', err);
-    const msg = { content: '❌ Une erreur est survenue.', ephemeral: true };
-    if (interaction.deferred || interaction.replied) {
-      interaction.followUp(msg).catch(() => {});
-    } else {
-      interaction.reply(msg).catch(() => {});
-    }
-  }
-});
-
-client.on('messageCreate', async (message) => {
-  if (message.author.bot) return;
-  if (!message.guild) return;
-
-  if (!message.content.startsWith(PREFIX)) return;
-
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
-  const command = args.shift().toLowerCase();
-
-  // ---------- !inviter @personne (admin seulement, marche dans tous les salons) ----------
+  // ---------- !inviter @personne1 @personne2 ... (admin seulement) ----------
   if (command === 'inviter') {
     if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) {
       return message.reply("❌ Tu n'as pas la permission d'utiliser cette commande.");
     }
 
-    const userId = args[0]?.replace(/[<@!>]/g, '');
-    if (!userId || !/^\d{17,20}$/.test(userId)) {
-      return message.reply('❌ Utilisation : `!inviter @personne` ou `!inviter <ID>`');
+    // Récupère les mentions ET les ID écrits à la main
+    const ids = new Set(message.mentions.users.keys());
+    for (const a of args) {
+      const id = a.replace(/[<@!>]/g, '');
+      if (/^\d{17,20}$/.test(id)) ids.add(id);
     }
 
-    try {
-      const user = await client.users.fetch(userId);
-      const inviteChannel = await findInviteChannel(message.guild);
-      if (!inviteChannel) {
-        return message.reply("❌ Je n'ai la permission de créer une invitation dans aucun salon.");
+    if (ids.size === 0) {
+      return message.reply('❌ Utilisation : `!inviter @personne1 @personne2 ...`');
+    }
+    if (ids.size > 10) {
+      return message.reply('❌ Maximum 10 personnes à la fois.');
+    }
+
+    const inviteChannel = await findInviteChannel(message.guild);
+    if (!inviteChannel) {
+      return message.reply("❌ Je n'ai la permission de créer une invitation dans aucun salon.");
+    }
+
+    const ok = [];
+    const failed = [];
+
+    for (const id of ids) {
+      try {
+        const user = await client.users.fetch(id);
+        if (user.bot) {
+          failed.push(`${user.username} (c'est un bot)`);
+          continue;
+        }
+        // Un lien unique par personne : 24h, 1 utilisation
+        const invite = await inviteChannel.createInvite({
+          maxAge: 86400,
+          maxUses: 1,
+          unique: true,
+          reason: `Invitation pour ${user.tag} par ${message.author.tag}`,
+        });
+        await user.send(`Voici ton invitation pour rejoindre **${message.guild.name}** : ${invite.url}`);
+        ok.push(user.username);
+      } catch (err) {
+        failed.push(id);
       }
-
-      // Lien valable 24h, 1 seule utilisation
-      const invite = await inviteChannel.createInvite({
-        maxAge: 86400,
-        maxUses: 1,
-        unique: true,
-        reason: `Invitation envoyée à ${user.tag} par ${message.author.tag}`,
-      });
-
-      await user.send(`Voici ton invitation pour rejoindre **${message.guild.name}** : ${invite.url}`);
-      return message.reply(`✅ Invitation envoyée en message privé à **${user.username}**.`);
-    } catch (err) {
-      console.error('!inviter', err);
-      return message.reply(
-        "❌ Impossible d'envoyer l'invitation (la personne a ses DM fermés, l'ID est invalide ou il me manque la permission **Créer une invitation**)."
-      );
+      await new Promise((r) => setTimeout(r, 2000)); // pause pour éviter les limites de Discord
     }
+
+    let reply = '';
+    if (ok.length) reply += `✅ Invitation envoyée à : ${ok.join(', ')}\n`;
+    if (failed.length) reply += `❌ Échec (DM fermés ou ID invalide) : ${failed.join(', ')}`;
+    return message.reply(reply);
   }
-
-  if (TICKET_ONLY && !message.channel.name?.startsWith(TICKET_PREFIX)) return;
-
-  // ---------- !vouch / !avis ----------
-  if (command === 'vouch' || command === 'avis') {
-    const note = parseInt(args[0], 10);
-    const text = args.slice(1).join(' ');
-
-    if (!note || note < 1 || note > 5 || !text) {
-      return message.reply(
-        '❌ Utilisation : `!vouch <note de 1 à 5> <ton avis>`\nExemple : `!vouch 5 Super service !`'
-      );
-    }
-
-    const vouchChannel = await findVouchChannel(message.guild).catch(() => null);
-    if (!vouchChannel) {
-      return message.reply('❌ Salon vouch introuvable, préviens un admin.');
-    }
-
-    const number = await getNextVouchNumber(vouchChannel);
-    const stars = '★'.repeat(note) + '☆'.repeat(5 - note);
-
-    const embed = new EmbedBuilder()
-      .setTitle(`Avis nº${number}`)
-      .setColor(0x5865f2)
-      .setThumbnail(message.author.displayAvatarURL({ size: 256 }))
-      .addFields(
-        { name: 'Client', value: `${message.author}`, inline: true },
-        { name: 'Note', value: `${stars} (${note}/5)`, inline: true },
-        { name: 'Avis', value: `> ${text.slice(0, 1000)}` }
-      )
-      .setTimestamp();
-
-    try {
-      await vouchChannel.send({ embeds: [embed] });
-    } catch (err) {
-      console.error(err);
-      return message.reply("❌ Impossible d'envoyer l'avis, préviens un admin.");
-    }
-
-    await message.reply(`✅ Merci pour ton avis ! Il a été posté dans ${vouchChannel}.`);
-  }
-});
-
-client.login(TOKEN);
-
-// Mini serveur pour que Render détecte un port ouvert
-require('http')
-  .createServer((req, res) => res.end('DXT Bot en ligne'))
-  .listen(process.env.PORT || 10000);
