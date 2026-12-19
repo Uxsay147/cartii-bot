@@ -9,6 +9,8 @@ const {
   EmbedBuilder,
   PermissionFlagsBits,
   SlashCommandBuilder,
+  ContextMenuCommandBuilder,
+  ApplicationCommandType,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -103,6 +105,31 @@ function splitMessage(text, max = 2000) {
   return parts;
 }
 
+// Supprime un message envoyé PAR LE BOT (salon de serveur ou DM).
+// `input` = lien du message, ou simple ID du message (dans le salon courant).
+async function deleteBotMessage(input, currentChannelId) {
+  let channelId;
+  let messageId;
+  const link = input.trim().match(/channels\/(?:@me|\d+)\/(\d+)\/(\d+)/);
+  if (link) {
+    [, channelId, messageId] = link;
+  } else if (/^\d{17,20}$/.test(input.trim())) {
+    channelId = currentChannelId;
+    messageId = input.trim();
+  } else {
+    return '❌ Donne le **lien du message** (clic droit → Copier le lien du message) ou son ID.';
+  }
+
+  const ch = await client.channels.fetch(channelId).catch(() => null);
+  if (!ch || !ch.isTextBased()) return '❌ Salon introuvable.';
+  const msg = await ch.messages.fetch(messageId).catch(() => null);
+  if (!msg) return '❌ Message introuvable (déjà supprimé ?).';
+  if (msg.author.id !== client.user.id) return "❌ Ce message n'a pas été envoyé par le bot.";
+
+  await msg.delete();
+  return '🗑️ Message supprimé.';
+}
+
 // Commandes slash
 const slashCommands = [
   setupServer.data.setDMPermission(false), // 👈 commande /setup-serveur
@@ -130,6 +157,19 @@ const slashCommands = [
       o.setName('message').setDescription('Ton message').setRequired(true).setMaxLength(6000)
     )
     .addAttachmentOption((o) => o.setName('fichier').setDescription('Fichier (optionnel)'))
+    .setDMPermission(false),
+  // 👇 /supprimer <lien> : supprime un message envoyé par le bot (serveur ou DM)
+  new SlashCommandBuilder()
+    .setName('supprimer')
+    .setDescription('Supprimer un message envoyé par le bot (lien ou ID du message)')
+    .addStringOption((o) =>
+      o.setName('lien').setDescription('Lien (ou ID) du message à supprimer').setRequired(true)
+    )
+    .setDMPermission(false),
+  // 👇 Clic droit sur un message du bot → Applications → "Supprimer ce message du bot"
+  new ContextMenuCommandBuilder()
+    .setName('Supprimer ce message du bot')
+    .setType(ApplicationCommandType.Message)
     .setDMPermission(false),
 ]
   // 👇 Retire la restriction "admin seulement" de Discord sur TOUTES les commandes :
@@ -164,11 +204,24 @@ client.on('interactionCreate', async (interaction) => {
   try {
     // 👇 VÉRIFICATION UNIQUE : seules les personnes de allowedUsers.js peuvent utiliser les commandes /.
     // (Les boutons, par ex. ceux des tickets, restent utilisables par tout le monde.)
-    if (interaction.isChatInputCommand() && !ALLOWED_USER_IDS.includes(interaction.user.id)) {
+    if (
+      (interaction.isChatInputCommand() || interaction.isMessageContextMenuCommand()) &&
+      !ALLOWED_USER_IDS.includes(interaction.user.id)
+    ) {
       return interaction.reply({
         content: "❌ Tu n'as pas accès aux commandes du bot.",
         ephemeral: true,
       });
+    }
+
+    // 👇 Clic droit sur un message du bot → "Supprimer ce message du bot"
+    if (interaction.isMessageContextMenuCommand() && interaction.commandName === 'Supprimer ce message du bot') {
+      const target = interaction.targetMessage;
+      if (target.author.id !== client.user.id) {
+        return interaction.reply({ content: "❌ Ce message n'a pas été envoyé par le bot.", ephemeral: true });
+      }
+      await target.delete().catch(() => {});
+      return interaction.reply({ content: '🗑️ Message supprimé.', ephemeral: true });
     }
 
     // 👇 /message : réception du texte écrit dans la fenêtre (modal), envoi découpé en morceaux
@@ -261,20 +314,40 @@ client.on('interactionCreate', async (interaction) => {
 
       try {
         const parts = splitMessage(text);
+        const sent = [];
         for (let i = 0; i < parts.length; i++) {
           const isLast = i === parts.length - 1;
-          await user.send({
-            content: parts[i],
-            ...(isLast && att ? { files: [{ attachment: att.url, name: att.name }] } : {}),
-          });
+          sent.push(
+            await user.send({
+              content: parts[i],
+              ...(isLast && att ? { files: [{ attachment: att.url, name: att.name }] } : {}),
+            })
+          );
         }
-        return interaction.editReply(`✅ Message envoyé à ${user.tag}.`);
+        return interaction.editReply(
+          `✅ Message envoyé à ${user.tag}.\n` +
+            `🗑️ Pour le supprimer : \`/supprimer\` puis colle ce lien :\n` +
+            sent.map((m) => m.url).join('\n')
+        );
       } catch (err) {
         console.error('/dm', err);
         return interaction.editReply(
           "❌ Impossible : ses DM sont fermés ou vous n'avez plus de serveur en commun."
         );
       }
+    }
+
+    // 👇 /supprimer <lien> : supprime un message du bot
+    if (interaction.commandName === 'supprimer') {
+      await interaction.deferReply({ ephemeral: true });
+      const result = await deleteBotMessage(
+        interaction.options.getString('lien'),
+        interaction.channelId
+      ).catch((err) => {
+        console.error('/supprimer', err);
+        return '❌ Impossible de supprimer ce message.';
+      });
+      return interaction.editReply(result);
     }
 
     // 👇 /message <salon> : vérifie le salon puis ouvre la fenêtre d'écriture
