@@ -334,22 +334,16 @@ client.on('messageCreate', async (message) => {
           unique: true,
           reason: `Invitation pour ${user.tag} par ${message.author.tag}`,
         });
-        const inviteEmbed = new EmbedBuilder()
-          .setTitle(`🔥 Rejoins ${message.guild.name}`)
-          .setDescription(
-            `**Rejoins notre Discord pour avoir le meilleur FiveM :**\n\n` +
-              `• Replace\n` +
-              `• Soundpack\n` +
-              `• Citizen\n` +
-              `• ReShade\n` +
-              `• Et bien plus encore !\n\n` +
-              `👉 ${invite.url}`
-          )
-          .setColor(0x5865f2)
-          .setFooter({ text: 'Lien valable 24h • usage unique' })
-          .setTimestamp();
-
-        await user.send({ embeds: [inviteEmbed] });
+        // Message normal (pas d'embed) pour que Discord affiche la carte du serveur sous le lien
+        await user.send(
+          `🔥 **Rejoins notre Discord pour avoir le meilleur FiveM :**\n\n` +
+            `• Replace\n` +
+            `• Soundpack\n` +
+            `• Citizen\n` +
+            `• ReShade\n` +
+            `• Et bien plus encore !\n\n` +
+            `👉 ${invite.url}`
+        );
         ok.push(user.username);
       } catch (err) {
         console.error('!inviter', err);
