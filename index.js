@@ -15,6 +15,8 @@ const {
   TextInputBuilder,
   TextInputStyle,
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
 } = require('discord.js');
 
 const setupServer = require('./setupServer'); // 👈 module /setup-serveur
@@ -116,6 +118,8 @@ async function deleteBotMessage(input, currentChannelId) {
   } else if (/^\d{17,20}$/.test(input.trim())) {
     channelId = currentChannelId;
     messageId = input.trim();
+  } else if (/^(\d{17,20})[\s\/:-]+(\d{17,20})$/.test(input.trim())) {
+    [, channelId, messageId] = input.trim().match(/^(\d{17,20})[\s\/:-]+(\d{17,20})$/);
   } else {
     return '❌ Donne le **lien du message** (clic droit → Copier le lien du message) ou son ID.';
   }
@@ -212,6 +216,23 @@ client.on('interactionCreate', async (interaction) => {
         content: "❌ Tu n'as pas accès aux commandes du bot.",
         ephemeral: true,
       });
+    }
+
+    // 👇 Bouton "Supprimer" affiché sous la confirmation de /dm
+    if (interaction.isButton() && interaction.customId.startsWith('delbot:')) {
+      if (!ALLOWED_USER_IDS.includes(interaction.user.id)) {
+        return interaction.reply({ content: "❌ Tu n'as pas accès à ce bouton.", ephemeral: true });
+      }
+      const [, channelId, messageId] = interaction.customId.split(':');
+      await interaction.deferReply({ ephemeral: true });
+      const result = await deleteBotMessage(
+        `https://discord.com/channels/@me/${channelId}/${messageId}`,
+        interaction.channelId
+      ).catch((err) => {
+        console.error('delbot', err);
+        return '❌ Impossible de supprimer ce message.';
+      });
+      return interaction.editReply(result);
     }
 
     // 👇 Clic droit sur un message du bot → "Supprimer ce message du bot"
@@ -324,11 +345,23 @@ client.on('interactionCreate', async (interaction) => {
             })
           );
         }
-        return interaction.editReply(
-          `✅ Message envoyé à ${user.tag}.\n` +
-            `🗑️ Pour le supprimer : \`/supprimer\` puis colle ce lien :\n` +
-            sent.map((m) => m.url).join('\n')
+        // Un bouton "Supprimer" par message envoyé (pas besoin de copier de lien)
+        const row = new ActionRowBuilder().addComponents(
+          sent.map((m, i) =>
+            new ButtonBuilder()
+              .setCustomId(`delbot:${m.channelId}:${m.id}`)
+              .setLabel(sent.length > 1 ? `Supprimer (${i + 1}/${sent.length})` : 'Supprimer ce message')
+              .setEmoji('🗑️')
+              .setStyle(ButtonStyle.Danger)
+          )
         );
+        return interaction.editReply({
+          content:
+            `✅ Message envoyé à ${user.tag}.\n` +
+            `Pour le supprimer chez lui, appuie sur le bouton ci-dessous.\n` +
+            '```\n' + sent.map((m) => m.url).join('\n') + '\n```',
+          components: [row],
+        });
       } catch (err) {
         console.error('/dm', err);
         return interaction.editReply(
