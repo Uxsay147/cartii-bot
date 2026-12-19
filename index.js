@@ -6,6 +6,7 @@ const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
 
 const setupServer = require('./setupServer'); // 👈 module /setup-serveur
 const moderation = require('./moderation'); // 👈 module modération / anti-spam
+const tickets = require('./tickets'); // 👈 module système de tickets
 
 const TOKEN = process.env.TOKEN; // Token mis dans les variables d'environnement de Render
 const PREFIX = '!';
@@ -58,6 +59,7 @@ async function getNextVouchNumber(channel) {
 const slashCommands = [
   setupServer.data.setDMPermission(false), // 👈 commande /setup-serveur
   ...moderation.commands, // 👈 /warn /mute /kick /ban /clear /lock etc.
+  ...tickets.commands, // 👈 /ticket-panel /ticket-add /ticket-remove /ticket-close
 ].map((c) => c.toJSON());
 
 async function registerCommands(guild) {
@@ -76,16 +78,31 @@ client.once('clientReady', async () => {
 
 client.on('guildCreate', (guild) => registerCommands(guild));
 
-// ---------- Commandes slash : modération et /setup-serveur ----------
+// ---------- Interactions : tickets (boutons + commandes), modération et /setup-serveur ----------
 client.on('interactionCreate', async (interaction) => {
-  if (!interaction.isChatInputCommand() || !interaction.guild) return;
+  if (!interaction.guild) return;
 
-  // 👇 commandes de modération (/warn, /mute, /kick, /ban, /clear, /lock...)
-  if (await moderation.handleInteraction(interaction)) return;
+  try {
+    // 👇 boutons et commandes des tickets
+    if (await tickets.handleInteraction(interaction)) return;
 
-  // 👇 /setup-serveur (les vérifications de permission sont dans setupServer.js)
-  if (interaction.commandName === 'setup-serveur') {
-    return setupServer.execute(interaction);
+    if (!interaction.isChatInputCommand()) return;
+
+    // 👇 commandes de modération (/warn, /mute, /kick, /ban, /clear, /lock...)
+    if (await moderation.handleInteraction(interaction)) return;
+
+    // 👇 /setup-serveur (les vérifications de permission sont dans setupServer.js)
+    if (interaction.commandName === 'setup-serveur') {
+      return setupServer.execute(interaction);
+    }
+  } catch (err) {
+    console.error('interactionCreate', err);
+    const msg = { content: '❌ Une erreur est survenue.', ephemeral: true };
+    if (interaction.deferred || interaction.replied) {
+      interaction.followUp(msg).catch(() => {});
+    } else {
+      interaction.reply(msg).catch(() => {});
+    }
   }
 });
 
