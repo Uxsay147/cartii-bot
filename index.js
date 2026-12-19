@@ -2,7 +2,13 @@
 // Installation : npm install discord.js
 // Lancement    : node index.js
 
-const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
+const {
+  Client,
+  GatewayIntentBits,
+  EmbedBuilder,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+} = require('discord.js');
 
 const setupServer = require('./setupServer'); // 👈 module /setup-serveur
 const moderation = require('./moderation'); // 👈 module modération / anti-spam
@@ -78,6 +84,22 @@ const slashCommands = [
   setupServer.data.setDMPermission(false), // 👈 commande /setup-serveur
   ...moderation.commands, // 👈 /warn /mute /kick /ban /clear /lock etc.
   ...tickets.commands, // 👈 /ticket-panel /ticket-add /ticket-remove /ticket-close
+  // 👇 /message <salon> <texte> : le bot écrit un message dans le salon choisi (admin seulement)
+  new SlashCommandBuilder()
+    .setName('message')
+    .setDescription('Faire envoyer un message par le bot dans un salon')
+    .addStringOption((o) =>
+      o.setName('salon').setDescription("ID du salon (ou mention #salon)").setRequired(true)
+    )
+    .addStringOption((o) =>
+      o
+        .setName('texte')
+        .setDescription('Le message à envoyer (écris \\n pour un retour à la ligne)')
+        .setRequired(true)
+        .setMaxLength(2000)
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDMPermission(false),
 ].map((c) => c.toJSON());
 
 async function registerCommands(guild) {
@@ -112,6 +134,38 @@ client.on('interactionCreate', async (interaction) => {
     // 👇 /setup-serveur (les vérifications de permission sont dans setupServer.js)
     if (interaction.commandName === 'setup-serveur') {
       return setupServer.execute(interaction);
+    }
+
+    // 👇 /message <salon> <texte> (admin seulement)
+    if (interaction.commandName === 'message') {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+        return interaction.reply({
+          content: "❌ Tu n'as pas la permission d'utiliser cette commande.",
+          ephemeral: true,
+        });
+      }
+
+      const channelId = interaction.options.getString('salon').replace(/[<#>\s]/g, '');
+      const text = interaction.options.getString('texte').replace(/\\n/g, '\n');
+
+      const target = await interaction.guild.channels.fetch(channelId).catch(() => null);
+      if (!target || !target.isTextBased()) {
+        return interaction.reply({
+          content: "❌ Salon introuvable. Vérifie l'ID (clic droit sur le salon → Copier l'identifiant).",
+          ephemeral: true,
+        });
+      }
+
+      try {
+        await target.send({ content: text });
+        return interaction.reply({ content: `✅ Message envoyé dans ${target}.`, ephemeral: true });
+      } catch (err) {
+        console.error('/message', err);
+        return interaction.reply({
+          content: "❌ Je n'ai pas la permission d'écrire dans ce salon.",
+          ephemeral: true,
+        });
+      }
     }
   } catch (err) {
     console.error('interactionCreate', err);
