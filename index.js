@@ -335,8 +335,14 @@ client.on('messageCreate', async (message) => {
   // 👇 Quelqu'un écrit au bot en DM : on le transfère dans un salon privé du staff
   if (!message.guild) {
     const logId = process.env.DM_LOG_CHANNEL_ID;
-    if (!logId) return;
-    const ch = await client.channels.fetch(logId).catch(() => null);
+    if (!logId) {
+      console.log('DM reçu mais la variable DM_LOG_CHANNEL_ID est absente sur Render.');
+      return;
+    }
+    const ch = await client.channels.fetch(logId).catch((e) => {
+      console.error('DM relais : salon introuvable ou inaccessible', e.message);
+      return null;
+    });
     if (!ch) return;
 
     const embed = new EmbedBuilder()
@@ -348,7 +354,7 @@ client.on('messageCreate', async (message) => {
       .setDescription((message.content || '*(pas de texte)*').slice(0, 4000))
       .setTimestamp();
     const files = [...message.attachments.values()].map((a) => ({ attachment: a.url, name: a.name }));
-    return ch.send({ embeds: [embed], files }).catch(() => {});
+    return ch.send({ embeds: [embed], files }).catch((e) => console.error('DM relais : envoi impossible', e.message));
   }
 
   if (!message.content.startsWith(PREFIX)) return;
