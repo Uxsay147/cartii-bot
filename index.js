@@ -8,6 +8,10 @@ const {
   EmbedBuilder,
   PermissionFlagsBits,
   SlashCommandBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  ActionRowBuilder,
 } = require('discord.js');
 
 const setupServer = require('./setupServer'); // 👈 module /setup-serveur
@@ -79,24 +83,33 @@ async function findInviteChannel(guild) {
   return channels.find((c) => canInvite(c)) || null;
 }
 
+// Découpe un long texte en morceaux de 2000 caractères max (limite de Discord par message),
+// en coupant de préférence sur un retour à la ligne ou un espace.
+function splitMessage(text, max = 2000) {
+  const parts = [];
+  let rest = text;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf('\n', max);
+    if (cut < max * 0.5) cut = rest.lastIndexOf(' ', max);
+    if (cut < max * 0.5) cut = max;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.length) parts.push(rest);
+  return parts;
+}
+
 // Commandes slash
 const slashCommands = [
   setupServer.data.setDMPermission(false), // 👈 commande /setup-serveur
   ...moderation.commands, // 👈 /warn /mute /kick /ban /clear /lock etc.
   ...tickets.commands, // 👈 /ticket-panel /ticket-add /ticket-remove /ticket-close
-  // 👇 /message <salon> <texte> : le bot écrit un message dans le salon choisi (admin seulement)
+  // 👇 /message <salon> : ouvre une fenêtre pour écrire un long message que le bot envoie (admin seulement)
   new SlashCommandBuilder()
     .setName('message')
     .setDescription('Faire envoyer un message par le bot dans un salon')
     .addStringOption((o) =>
-      o.setName('salon').setDescription("ID du salon (ou mention #salon)").setRequired(true)
-    )
-    .addStringOption((o) =>
-      o
-        .setName('texte')
-        .setDescription('Le message à envoyer (écris \\n pour un retour à la ligne)')
-        .setRequired(true)
-        .setMaxLength(2000)
+      o.setName('salon').setDescription('ID du salon (ou mention #salon)').setRequired(true)
     )
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setDMPermission(false),
@@ -123,6 +136,38 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.guild) return;
 
   try {
+    // 👇 /message : réception du texte écrit dans la fenêtre (modal), envoi découpé en morceaux
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('msg:')) {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+        return interaction.reply({
+          content: "❌ Tu n'as pas la permission d'utiliser cette commande.",
+          ephemeral: true,
+        });
+      }
+
+      const channelId = interaction.customId.slice(4);
+      const text = interaction.fields.getTextInputValue('texte');
+
+      const target = await interaction.guild.channels.fetch(channelId).catch(() => null);
+      if (!target || !target.isTextBased()) {
+        return interaction.reply({ content: '❌ Salon introuvable.', ephemeral: true });
+      }
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const parts = splitMessage(text);
+        for (const part of parts) {
+          await target.send({ content: part });
+        }
+        return interaction.editReply(
+          `✅ Message envoyé dans ${target}` + (parts.length > 1 ? ` (en ${parts.length} messages).` : '.')
+        );
+      } catch (err) {
+        console.error('/message', err);
+        return interaction.editReply("❌ Je n'ai pas la permission d'écrire dans ce salon.");
+      }
+    }
+
     // 👇 boutons et commandes des tickets
     if (await tickets.handleInteraction(interaction)) return;
 
@@ -136,7 +181,7 @@ client.on('interactionCreate', async (interaction) => {
       return setupServer.execute(interaction);
     }
 
-    // 👇 /message <salon> <texte> (admin seulement)
+    // 👇 /message <salon> : vérifie le salon puis ouvre la fenêtre d'écriture (admin seulement)
     if (interaction.commandName === 'message') {
       if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
         return interaction.reply({
@@ -146,7 +191,6 @@ client.on('interactionCreate', async (interaction) => {
       }
 
       const channelId = interaction.options.getString('salon').replace(/[<#>\s]/g, '');
-      const text = interaction.options.getString('texte').replace(/\\n/g, '\n');
 
       const target = await interaction.guild.channels.fetch(channelId).catch(() => null);
       if (!target || !target.isTextBased()) {
@@ -156,16 +200,21 @@ client.on('interactionCreate', async (interaction) => {
         });
       }
 
-      try {
-        await target.send({ content: text });
-        return interaction.reply({ content: `✅ Message envoyé dans ${target}.`, ephemeral: true });
-      } catch (err) {
-        console.error('/message', err);
-        return interaction.reply({
-          content: "❌ Je n'ai pas la permission d'écrire dans ce salon.",
-          ephemeral: true,
-        });
-      }
+      const modal = new ModalBuilder()
+        .setCustomId(`msg:${target.id}`)
+        .setTitle(`Message pour #${target.name}`.slice(0, 45))
+        .addComponents(
+          new ActionRowBuilder().addComponents(
+            new TextInputBuilder()
+              .setCustomId('texte')
+              .setLabel('Ton message (4000 caractères max)')
+              .setStyle(TextInputStyle.Paragraph)
+              .setRequired(true)
+              .setMaxLength(4000)
+          )
+        );
+
+      return interaction.showModal(modal);
     }
   } catch (err) {
     console.error('interactionCreate', err);
