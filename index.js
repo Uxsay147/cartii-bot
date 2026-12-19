@@ -424,6 +424,68 @@ client.on('messageCreate', async (message) => {
     return message.reply(reply);
   }
 
+  // ---------- !dm ID1 ID2 ... ton message (personnes autorisées, tous les salons) ----------
+  // Exemple : !dm 123456789012345678 987654321098765432 Salut, voici mon message !
+  if (command === 'dm') {
+    if (!ALLOWED_USER_IDS.includes(message.author.id)) {
+      return message.reply("❌ Tu n'as pas la permission d'utiliser cette commande.");
+    }
+
+    // Les premiers éléments (ID ou mentions) sont les destinataires, le reste est le message
+    // (on garde les retours à la ligne du message)
+    let rest = message.content.slice(PREFIX.length).trim().slice(command.length).trim();
+    const ids = new Set();
+    let m;
+    while ((m = rest.match(/^<?@?!?(\d{17,20})>?(\s+|$)/))) {
+      ids.add(m[1]);
+      rest = rest.slice(m[0].length);
+    }
+    const text = rest.trim();
+    const files = [...message.attachments.values()].map((a) => ({ attachment: a.url, name: a.name }));
+
+    if (ids.size === 0 || (!text && files.length === 0)) {
+      return message.reply('❌ Utilisation : `!dm ID1 ID2 ... ton message`');
+    }
+    if (ids.size > 10) {
+      return message.reply('❌ Maximum 10 personnes à la fois.');
+    }
+
+    const ok = [];
+    const failed = [];
+
+    for (const id of ids) {
+      try {
+        const user = await client.users.fetch(id);
+        if (user.bot) {
+          failed.push(`${user.username} (c'est un bot)`);
+          continue;
+        }
+        const parts = text ? splitMessage(text) : [];
+        if (parts.length === 0) {
+          await user.send({ files });
+        } else {
+          for (let i = 0; i < parts.length; i++) {
+            const isLast = i === parts.length - 1;
+            await user.send({
+              content: parts[i],
+              ...(isLast && files.length ? { files } : {}),
+            });
+          }
+        }
+        ok.push(user.username);
+      } catch (err) {
+        console.error('!dm', err);
+        failed.push(id);
+      }
+      await new Promise((r) => setTimeout(r, 2000)); // pause pour éviter les limites de Discord
+    }
+
+    let reply = '';
+    if (ok.length) reply += `✅ Message envoyé à : ${ok.join(', ')}\n`;
+    if (failed.length) reply += `❌ Échec (DM fermés, pas de serveur en commun ou ID invalide) : ${failed.join(', ')}`;
+    return message.reply(reply);
+  }
+
   if (TICKET_ONLY && !message.channel.name?.startsWith(TICKET_PREFIX)) return;
 
   // ---------- !vouch / !avis ----------
