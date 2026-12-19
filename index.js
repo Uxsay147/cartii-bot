@@ -5,6 +5,7 @@
 const {
   Client,
   GatewayIntentBits,
+  Partials,
   EmbedBuilder,
   PermissionFlagsBits,
   SlashCommandBuilder,
@@ -33,7 +34,9 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent, // À activer aussi dans le Developer Portal
     GatewayIntentBits.GuildMembers, // 👈 À activer aussi dans le Developer Portal (Server Members Intent)
+    GatewayIntentBits.DirectMessages, // 👈 pour recevoir les DM envoyés au bot
   ],
+  partials: [Partials.Channel], // 👈 obligatoire pour recevoir les DM
 });
 
 moderation.init(client); // 👈 active l'anti-spam, l'anti-raid, les logs, etc.
@@ -117,6 +120,16 @@ const slashCommands = [
     .addAttachmentOption((o) => o.setName('fichier3').setDescription('3e fichier (optionnel)'))
     .addAttachmentOption((o) => o.setName('fichier4').setDescription('4e fichier (optionnel)'))
     .addAttachmentOption((o) => o.setName('fichier5').setDescription('5e fichier (optionnel)'))
+    .setDMPermission(false),
+  // 👇 /dm <utilisateur> <message> : envoie un message privé à quelqu'un via le bot
+  new SlashCommandBuilder()
+    .setName('dm')
+    .setDescription("Envoyer un message privé à quelqu'un via le bot")
+    .addUserOption((o) => o.setName('utilisateur').setDescription('La personne').setRequired(true))
+    .addStringOption((o) =>
+      o.setName('message').setDescription('Ton message').setRequired(true).setMaxLength(6000)
+    )
+    .addAttachmentOption((o) => o.setName('fichier').setDescription('Fichier (optionnel)'))
     .setDMPermission(false),
 ]
   // 👇 Retire la restriction "admin seulement" de Discord sur TOUTES les commandes :
@@ -237,6 +250,33 @@ client.on('interactionCreate', async (interaction) => {
       return setupServer.execute(interaction);
     }
 
+    // 👇 /dm <utilisateur> <message> : message privé envoyé par le bot
+    if (interaction.commandName === 'dm') {
+      const user = interaction.options.getUser('utilisateur');
+      const text = interaction.options.getString('message');
+      const att = interaction.options.getAttachment('fichier');
+
+      await interaction.deferReply({ ephemeral: true });
+      if (user.bot) return interaction.editReply("❌ C'est un bot.");
+
+      try {
+        const parts = splitMessage(text);
+        for (let i = 0; i < parts.length; i++) {
+          const isLast = i === parts.length - 1;
+          await user.send({
+            content: parts[i],
+            ...(isLast && att ? { files: [{ attachment: att.url, name: att.name }] } : {}),
+          });
+        }
+        return interaction.editReply(`✅ Message envoyé à ${user.tag}.`);
+      } catch (err) {
+        console.error('/dm', err);
+        return interaction.editReply(
+          "❌ Impossible : ses DM sont fermés ou vous n'avez plus de serveur en commun."
+        );
+      }
+    }
+
     // 👇 /message <salon> : vérifie le salon puis ouvre la fenêtre d'écriture
     if (interaction.commandName === 'message') {
       const channelId = interaction.options.getString('salon').replace(/[<#>\s]/g, '');
@@ -291,7 +331,25 @@ client.on('interactionCreate', async (interaction) => {
 
 client.on('messageCreate', async (message) => {
   if (message.author.bot) return;
-  if (!message.guild) return;
+
+  // 👇 Quelqu'un écrit au bot en DM : on le transfère dans un salon privé du staff
+  if (!message.guild) {
+    const logId = process.env.DM_LOG_CHANNEL_ID;
+    if (!logId) return;
+    const ch = await client.channels.fetch(logId).catch(() => null);
+    if (!ch) return;
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setAuthor({
+        name: `${message.author.tag} (${message.author.id})`,
+        iconURL: message.author.displayAvatarURL(),
+      })
+      .setDescription((message.content || '*(pas de texte)*').slice(0, 4000))
+      .setTimestamp();
+    const files = [...message.attachments.values()].map((a) => ({ attachment: a.url, name: a.name }));
+    return ch.send({ embeds: [embed], files }).catch(() => {});
+  }
 
   if (!message.content.startsWith(PREFIX)) return;
 
