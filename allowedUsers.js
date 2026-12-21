@@ -7,5 +7,6 @@ module.exports = [
   '690168116042268728',
   '698345714362875974',
   '757391603475152967',
+  '233276472171692032',
   // 'ID_DE_LA_PERSONNE', // <- décommente et remplace par l'ID
 ];
